@@ -1,5 +1,5 @@
 {
-  "name": "@ssk_dev/pi-docs-slim",
+  "name": "pi-docs-slim",
   "version": "0.4.2",
   "description": "Keep Pi's built-in documentation guidance out of the system prompt unless you ask for it with /pi. Fork of pi-slim, updated for Pi 0.87.1+ (tested through 1.5).",
   "keywords": [
@@ -16,16 +16,13 @@
   ],
   "license": "MIT",
   "type": "module",
-  "publishConfig": {
-    "access": "public"
-  },
-  "homepage": "https://github.com/kunkun9527/pi-docs-slim#readme",
+  "homepage": "https://github.com/SHAWNSVAN/pi-docs-slim#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kunkun9527/pi-docs-slim.git"
+    "url": "git+https://github.com/SHAWNSVAN/pi-docs-slim.git"
   },
   "bugs": {
-    "url": "https://github.com/kunkun9527/pi-docs-slim/issues"
+    "url": "https://github.com/SHAWNSVAN/pi-docs-slim/issues"
   },
   "files": [
     "extensions",
@@ -35,7 +32,8 @@
   ],
   "pi": {
     "extensions": [
-      "./extensions/remove-pi-docs.ts"
+      "./extensions/remove-pi-docs.ts",
+      "./extensions/lean-tools.ts"
     ]
   },
   "scripts": {
@@ -46,5 +44,6 @@
   },
   "engines": {
     "node": ">=20.6.0"
-  }
+  },
+  "private": true
 }
