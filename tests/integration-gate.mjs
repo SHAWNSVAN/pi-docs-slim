@@ -1,5 +1,5 @@
 // Gate for integration-suite.mjs: it needs a global Pi install (>=0.87.1,
-// with its bundled deps) and pi-context-view (0.6.0 or 0.8.x). When a
+// with its bundled deps) and pi-context-view (0.6.0 or 0.8.x-0.10.x). When a
 // prerequisite is missing the suite registers as skipped with the reason
 // instead of failing; unit tests still cover the logic. All checks are
 // synchronous and run before anything from Pi is loaded, so a missing
@@ -49,8 +49,8 @@ function missingPrerequisite() {
   const viewDir = process.env.PI_CONTEXT_VIEW_DIR || join(homedir(), '.pi/agent/npm/node_modules/pi-context-view');
   if (!existsSync(join(viewDir, 'package.json'))) return `pi-context-view not found at ${viewDir}`;
   const viewVersion = createRequire(join(viewDir, 'package.json'))('./package.json').version ?? '';
-  if (!(viewVersion === '0.6.0' || /^0\.8\.\d+$/.test(viewVersion))) {
-    return `this suite targets pi-context-view 0.6.0 or 0.8.x, found ${viewVersion || 'unknown'}`;
+  if (!(viewVersion === '0.6.0' || /^0\.(8|9|10)\.\d+$/.test(viewVersion))) {
+    return `this suite targets pi-context-view 0.6.0 or 0.8.x-0.10.x, found ${viewVersion || 'unknown'}`;
   }
   return null;
 }

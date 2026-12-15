@@ -300,6 +300,116 @@ export function wideOutputReason(command: unknown): string | null {
   return null;
 }
 
+// --- Batch guidance + wide-result cap ---------------------------------------
+// Measured on 14d of real sessions (17.7k tool turns): the model emits one
+// tool call per turn ~89% of the time, yet consecutive single read-only turns
+// (read/grep plus read-only bash: git status/diff, grep, ls, cat, wc) cap at
+// 13% of all tool turns. Pi executes a multi-call message in parallel, so a
+// short resident section teaching batching buys back whole turns (and their
+// reasoning). Read/ctx_execute results over context-mode's 4,096-byte cut are
+// 60%/56% of those tools' result tokens; capping them here, in a tool_result
+// handler that runs before context-mode's (package order), turns a stub plus
+// re-read round trip into head+tail with line numbers in one result. The cap
+// stays under 4,096 bytes including header and markers so context-mode does
+// not cut the capped result again.
+export const BATCH_GUIDANCE = [
+  "独立的只读探索在同一条消息里批量发出，不要一轮一个：read、grep、只读 bash（git status/diff/log、grep、ls、cat、wc 等）互不依赖时同批发完。例：grep 定位 + read 两个文件 + git status，一条消息四个调用。",
+  "有依赖的调用（要看上一个结果才决定下一个）和写操作（edit/write/改状态的 bash）保持顺序，不要为了凑批而猜参数。",
+  "改已有文件的小范围修改用 edit，不要整文件 write 覆盖。",
+].join("\n");
+
+export function injectBatchGuidance(options: BuildSystemPromptOptions): boolean {
+  if (options.forceSystemPrompt !== undefined) return false;
+  const sections = options.sections;
+  if (!sections || typeof sections !== "object") return false;
+  if ("tool_batching" in sections) return false;
+  const selected = options.selectedTools ?? ["read", "bash", "edit", "write"];
+  if (!selected.includes("bash") && !selected.includes("read")) return false;
+  sections.tool_batching = BATCH_GUIDANCE;
+  return true;
+}
+
+const RESULT_CAP_BYTES = 3800; // under context-mode's 4,096 cut, header included
+const RESULT_CAP_TRIGGER = 4096;
+const encoder = new TextEncoder();
+const byteLen = (s: string): number => encoder.encode(s).length;
+
+function sliceBytes(s: string, maxBytes: number): string {
+  const bytes = encoder.encode(s);
+  if (bytes.length <= maxBytes) return s;
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, maxBytes));
+}
+
+/**
+ * Cap a wide read/ctx_execute result to head+tail with `123|` line numbers.
+ * Returns null when the result should pass through untouched. Retained lines
+ * are byte-exact after the number prefix. startLine is the file line of the
+ * first result line (read offset), so numbers and the continuation hint are
+ * directly usable.
+ */
+export function capWideResult(
+  toolName: string,
+  text: string,
+  startLine = 1,
+): string | null {
+  if (toolName !== "read" && toolName !== "ctx_execute") return null;
+  const totalBytes = byteLen(text);
+  if (totalBytes <= RESULT_CAP_TRIGGER) return null;
+  const lines = text.replace(/\n$/, "").split("\n");
+  const numbered = lines.map((line, i) => `${startLine + i}|${line}`);
+  // Reserve room for header + elision marker; read favors head, ctx_execute
+  // favors tail (conclusions and errors land at the end).
+  const bodyBudget = RESULT_CAP_BYTES - 360;
+  const headBudget = Math.floor(bodyBudget * (toolName === "read" ? 0.62 : 0.38));
+  const tailBudget = bodyBudget - headBudget;
+  let headCount = 0;
+  let used = 0;
+  while (headCount < numbered.length) {
+    const cost = byteLen(numbered[headCount] ?? "") + 1;
+    if (used + cost > headBudget && headCount > 0) break;
+    used += cost;
+    headCount++;
+    if (used > headBudget) break; // single huge line: sliced below
+  }
+  let tailCount = 0;
+  used = 0;
+  while (tailCount < numbered.length - headCount) {
+    const cost = byteLen(numbered[numbered.length - 1 - tailCount] ?? "") + 1;
+    if (used + cost > tailBudget && tailCount > 0) break;
+    used += cost;
+    tailCount++;
+    if (used > tailBudget) break;
+  }
+  const head = numbered.slice(0, headCount);
+  const tail = tailCount > 0 ? numbered.slice(numbered.length - tailCount) : [];
+  if (head.length === 1 && byteLen(head[0] ?? "") > headBudget) {
+    head[0] = sliceBytes(head[0] ?? "", headBudget) + "…";
+  }
+  if (tail.length === 1 && byteLen(tail[0] ?? "") > tailBudget) {
+    tail[0] = "…" + sliceBytes(tail[0] ?? "", tailBudget);
+  }
+  const omitted = lines.length - headCount - tailCount;
+  const headEnd = startLine + headCount - 1;
+  const tailStart = startLine + lines.length - tailCount;
+  const hint = toolName === "read"
+    ? `续读中间部分：read offset=${headEnd + 1} limit=80。`
+    : "需要完整输出时缩小打印范围重跑。";
+  const header =
+    `[lean-tools: ${toolName} 结果 ${totalBytes} 字节 / ${lines.length} 行，` +
+    `已截断为头尾两段（行号|原文，edit 时勿带行号前缀）。${hint}]`;
+  const marker = omitted > 0
+    ? `[…省略 ${omitted} 行（${headEnd + 1}–${tailStart - 1}）…]`
+    : "";
+  let out = [header, ...head, ...(marker ? [marker] : []), ...tail].join("\n");
+  // Header length varies with the numbers; trim tail lines until under cap.
+  while (byteLen(out) > RESULT_CAP_BYTES && tail.length > 1) {
+    tail.shift();
+    out = [header, ...head, ...(marker ? [marker] : []), ...tail].join("\n");
+  }
+  if (byteLen(out) > RESULT_CAP_BYTES) out = sliceBytes(out, RESULT_CAP_BYTES);
+  return out;
+}
+
 export default function leanTools(pi: ExtensionAPI) {
   const explicitTools = process.argv.some(
     (arg) => arg === "--tools" || arg.startsWith("--tools="),
@@ -310,8 +420,22 @@ export default function leanTools(pi: ExtensionAPI) {
     const reason = wideOutputReason(event.input?.command);
     if (reason) return { block: true, reason };
   });
+  pi.on("tool_result", (event) => {
+    if (event.isError) return;
+    if (event.toolName !== "read" && event.toolName !== "ctx_execute") return;
+    if (!Array.isArray(event.content) || event.content.length !== 1) return;
+    const block = event.content[0] as { type?: string; text?: string };
+    if (block?.type !== "text" || typeof block.text !== "string") return;
+    const offset = (event.input as { offset?: unknown } | undefined)?.offset;
+    const startLine = event.toolName === "read" && typeof offset === "number" && offset > 0
+      ? Math.floor(offset)
+      : 1;
+    const capped = capWideResult(event.toolName, block.text, startLine);
+    if (capped !== null) return { content: [{ type: "text", text: capped }] };
+  });
   pi.on("before_agent_start", (event, ctx) => {
     const options = event.systemPromptOptions;
+    injectBatchGuidance(options);
     if (isGodotProject(ctx.cwd)) {
       options.skills = options.skills.filter(
         (skill) => !godotIrrelevantSkills.has(skill.name),

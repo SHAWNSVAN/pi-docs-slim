@@ -36,6 +36,16 @@ first if installed — both register `/pi`.
   4,096-byte tool-result cut (wide `sed`/`awk` ranges, bare `cat`, large
   `head`/`tail`) are blocked with a pointer to read offset/limit or
   ctx_execute, instead of costing a stub-and-re-read round trip.
+- Batch guidance section: independent read-only exploration (read/grep/
+  read-only bash) goes out in one message, dependent and mutating calls stay
+  sequential, small edits prefer edit over whole-file write. Written through
+  a structured `tool_batching` section. Based on 14 days of measured
+  sessions: 89% single-call turns, consecutive single read-only turns cap at
+  13% of tool turns.
+- Wide read/ctx_execute result cap: results over context-mode's 4,096-byte
+  cut are first capped in a tool_result handler to head+tail within 3,800
+  bytes, with `line|text` numbers and a continuation hint, instead of a stub
+  plus re-read round trip. Error and multi-block/image results pass through.
 - Slimmed docs; everything else is upstream's — see the upstream README.
 
 ## License

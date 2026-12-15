@@ -29,6 +29,13 @@ pi install git:github.com/SHAWNSVAN/pi-docs-slim
   布局的按 root 分组，其余显式列路径。通过 Pi 的结构化 `skills` section
   写入；压不短、Codex transport、forced prompt、或 prompt 已带 skill 列表
   时跳过。
+- batch 注入段：独立的只读探索（read/grep/只读 bash）同条消息批量发出、
+  依赖与写操作保持顺序、小改动优先 edit。通过结构化 `tool_batching`
+  section 写入。依据是 14 天 session 实测：单发轮次占 89%，连续单发
+  只读轮次上界占工具轮次 13%。
+- read/ctx_execute 大结果上限：超过 context-mode 4,096 字节切点的结果，
+  在 tool_result 钩子里先截成 3,800 字节以内的头尾两段（带 `行号|原文`
+  和续读提示），避免 stub + 重读一轮。错误结果和多块/图片结果不截。
 - 文档瘦身；其余都是上游的，看上游 README。
 
 ## License

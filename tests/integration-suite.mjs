@@ -40,9 +40,9 @@ const slim = await jiti.import(process.env.PI_SLIM_ENTRY || resolve(here, '../ex
 const viewDir = process.env.PI_CONTEXT_VIEW_DIR || join(homedir(), '.pi/agent/npm/node_modules/pi-context-view');
 if (!existsSync(join(viewDir, 'package.json'))) skipSuite(`pi-context-view not found at ${viewDir}`);
 const viewVersion = createRequire(join(viewDir, 'package.json'))('./package.json').version;
-// 0.8.x patch releases keep the 0.8.0 capture API this suite drives.
-const isView08 = /^0\.8\.\d+$/.test(viewVersion);
-if (!(viewVersion === '0.6.0' || isView08)) skipSuite(`This suite targets pi-context-view 0.6.0 or 0.8.x, found ${viewVersion}`);
+// 0.8.x-0.10.x keep the 0.8.0 capture API this suite drives (verified against 0.10.0 sources).
+const isView08 = /^0\.(8|9|10)\.\d+$/.test(viewVersion);
+if (!(viewVersion === '0.6.0' || isView08)) skipSuite(`This suite targets pi-context-view 0.6.0 or 0.8.x-0.10.x, found ${viewVersion}`);
 const view = viewVersion === '0.6.0' ? await contextView06() : await contextView08();
 const { replaySystemMessages, systemMessageText } = view;
 
