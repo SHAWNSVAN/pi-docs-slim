@@ -37,7 +37,7 @@
     ]
   },
   "scripts": {
-    "test": "node --test tests/integration.mjs"
+    "test": "node --test tests/integration.mjs tests/skill-compression.test.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=0.87.1"

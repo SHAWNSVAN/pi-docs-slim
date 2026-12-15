@@ -25,8 +25,16 @@ first if installed — both register `/pi`.
 - In Godot projects (detected by `project.godot`, no hardcoded paths),
   web-only skills (`modern-web-guidance`, `chrome-extensions`) are filtered
   out of the system prompt.
+- The skill list is rendered compactly (format adapted from
+  [pi-cache-optimizer](https://github.com/jiangge/pi-cache-optimizer), MIT):
+  names and full descriptions stay, the XML envelope and repeated paths go.
+  Skills under `<root>/<name>/SKILL.md` are grouped by root; other paths are
+  listed explicitly. Written through Pi's structured `skills` section, and
+  skipped when it would not shorten the list, on the Codex transport, for
+  forced prompts, or when the prompt already carries a skill list.
 - Slimmed docs; everything else is upstream's — see the upstream README.
 
 ## License
 
-MIT. Original pi-slim © Rob Zolkos; lean fork © kunkun9527.
+MIT. Original pi-slim © Rob Zolkos; lean fork © kunkun9527; skill-list
+format adapted from pi-cache-optimizer © jiangge.

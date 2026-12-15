@@ -23,8 +23,15 @@ pi install git:github.com/SHAWNSVAN/pi-docs-slim
   `--tools` 参数优先。
 - Godot 项目（按 `project.godot` 检测，无硬编码路径）里滤掉 web 专属
   skill（`modern-web-guidance`、`chrome-extensions`）。
+- skill 列表改为紧凑渲染（格式借鉴
+  [pi-cache-optimizer](https://github.com/jiangge/pi-cache-optimizer)，MIT）：
+  名字和完整描述保留，去掉 XML 包裹和重复路径。`<root>/<name>/SKILL.md`
+  布局的按 root 分组，其余显式列路径。通过 Pi 的结构化 `skills` section
+  写入；压不短、Codex transport、forced prompt、或 prompt 已带 skill 列表
+  时跳过。
 - 文档瘦身；其余都是上游的，看上游 README。
 
 ## License
 
-MIT。原版 pi-slim © Rob Zolkos；lean fork © kunkun9527。
+MIT。原版 pi-slim © Rob Zolkos；lean fork © kunkun9527；skill 列表格式
+借鉴 pi-cache-optimizer © jiangge。
