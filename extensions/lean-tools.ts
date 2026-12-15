@@ -156,27 +156,146 @@ export function compressSkillList(options: BuildSystemPromptOptions, modelApi?: 
 // the wide forms up front and teach the narrow ones; ctx_execute is exempt
 // (only what it prints returns, capped at 16,384) and is the escape hatch
 // for genuinely large output. Zero resident cost: a tool_call hook only.
+// This catches accidental wide forms, not a determined bypass (python -c
+// printing a file still works); the block reason is the teaching.
 const WIDE_LINE_LIMIT = 80;
 const WIDE_REASON =
   "输出大概率超过 4,096 字节，会被 context-mode 切成 stub 白跑一轮。" +
   "改用 read 带 offset/limit 分段读（先 grep -n 定位），或 ctx_execute 只打印需要的结论。";
 
+// Split on &&, ||, ; and newlines outside quotes, so awk ranges and quoted
+// text stay intact. Heredoc bodies are data, not commands: drop them.
+function splitSegments(command: string): string[] {
+  let cmd = command;
+  const heredoc = /(?<!<)<<-?(?!<)\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?(?=[\s;|&)]|$)/;
+  let m: RegExpMatchArray | null;
+  while ((m = cmd.match(heredoc))) {
+    const start = cmd.indexOf("\n", m.index);
+    if (start === -1) break;
+    const end = new RegExp(`^\\s*${m[1]}\\s*$`, "m").exec(cmd.slice(start + 1));
+    if (!end) break;
+    cmd = cmd.slice(0, start) + cmd.slice(start + 1 + end.index + end[0].length);
+  }
+  const segments = [];
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote && cmd[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if (ch === ";" || ch === "\n") { segments.push(cur); cur = ""; continue; }
+    if ((ch === "&" && cmd[i + 1] === "&") || (ch === "|" && cmd[i + 1] === "|")) {
+      segments.push(cur); cur = ""; i++; continue;
+    }
+    cur += ch;
+  }
+  segments.push(cur);
+  return segments;
+}
+
+// >file / >>file / &>file send stdout to a file; 2>file, 2>&1, >&2 do not.
+function stdoutRedirected(segment: string): boolean {
+  const s = segment
+    .replace(/>=|<=/g, "")
+    .replace(/\d+>{1,2}\s*&?\d*/g, "")
+    .replace(/>&\d+/g, "");
+  const m = s.match(/(?:^|[^0-9&])>>?\s*([^\s|;&]+)/) || s.match(/&>>?\s*([^\s|;&]+)/);
+  const target = m?.[1] ?? "";
+  if (!target || target.startsWith("(")) return false;
+  return !/^\/dev\/(stdout|stderr|tty)$/.test(target.replace(/^['"]|['"]$/g, ""));
+}
+
+// head/tail output size: true = wide, false = narrow, null = not head/tail.
+function headTailWide(stage: string): boolean | null {
+  if (!/^(?:head|tail)\b/.test(stage)) return null;
+  const bytes = stage.match(/(?:--bytes[= ]|\s-c\s*)([+-]?\d+)/);
+  if (bytes) return bytes[1].startsWith("+") || Number(bytes[1]) > 4096;
+  const lines = stage.match(/(?:--lines[= ]|\s-n\s*|\s-)([+-]?\d+)\b/);
+  if (!lines) return false; // default 10 lines
+  if (lines[1].startsWith("+") || lines[1].startsWith("-")) return true; // to-EOF / all-but-last
+  return Number(lines[1]) > WIDE_LINE_LIMIT;
+}
+
+function stripPrefix(stage: string): string {
+  return stage.trim().replace(/^(?:(?:then|do|else|command|builtin|exec|time|sudo|!)\s+|[\w]+=\S+\s+)+/, "");
+}
+
+function stageWide(stage: string): boolean {
+  const cmd = stripPrefix(stage);
+  // rtk (user extension, runs before packages) rewrites cat/head into
+  // `rtk read <file> [--head-lines N]`; bare rtk read is a whole-file dump.
+  const rtkRead = cmd.match(/^rtk\s+read\b(.*)$/);
+  if (rtkRead) {
+    const headLines = (rtkRead[1] ?? "").match(/--head-lines[= ](\d+)/);
+    return headLines ? Number(headLines[1]) > WIDE_LINE_LIMIT : true;
+  }
+  const ht = headTailWide(cmd);
+  if (ht !== null) return ht;
+  // cat-like whole-file dumps (flags or -- do not make them narrow)
+  const catLike = cmd.match(/^(?:cat|nl|tac|less|more|bat)\b(.*)$/);
+  if (catLike) {
+    const args = (catLike[1] ?? "").replace(/<<-?\s*\S+/g, "").split(/\s+/).filter(Boolean);
+    let afterDashDash = false;
+    for (const a of args) {
+      if (a === "--") { afterDashDash = true; continue; }
+      if (afterDashDash || (a !== "-" && !a.startsWith("-"))) return true;
+    }
+    return false;
+  }
+  if (/^sed\b/.test(cmd)) {
+    const range = cmd.match(/['"]?(\d+)\s*,\s*(\d+|\$)\s*(?:p|!d)\b/);
+    if (range) return range[2] === "$" || Number(range[2]) - Number(range[1]) + 1 > WIDE_LINE_LIMIT;
+    // No -n and no -i: prints the whole transformed file.
+    if (!/\s-[a-zA-Z]*n/.test(cmd) && !/\s-[a-zA-Z]*i/.test(cmd) && !/--in-place/.test(cmd)) {
+      const tokens = cmd.split(/\s+/).filter(Boolean);
+      return tokens.length > 2; // sed + script + file
+    }
+    return false;
+  }
+  if (/^awk\b/.test(cmd)) {
+    const range = cmd.match(/(?:NR|FNR)\s*>=?\s*(\d+)\s*&&\s*(?:NR|FNR)\s*<=?\s*(\d+)/);
+    if (range) return Number(range[2]) - Number(range[1]) + 1 > WIDE_LINE_LIMIT;
+    // Unconditional print over a file is a column-wise cat.
+    if (/['"]\s*\{[^}]*\bprint\b/.test(cmd) && !/\b(?:NR|FNR|END)\b/.test(cmd)) {
+      const tokens = cmd.split(/\s+/).filter(Boolean);
+      return tokens.length > 2;
+    }
+    return false;
+  }
+  return false;
+}
+
 export function wideOutputReason(command: unknown): string | null {
   if (typeof command !== "string") return null;
-  // Redirected or piped into a reducer: output does not land in context whole.
-  if (/>/.test(command.replace(/>=|<=/g, "")) || /\|\s*(head|wc|grep\s+-c|tail)\b/.test(command)) return null;
-  // Range forms first, on the whole command (awk ranges contain &&).
-  const sed = command.match(/\bsed\b[^'"]*['"](\d+)\s*,\s*(\d+)\s*p['"]/);
-  if (sed && Number(sed[2]) - Number(sed[1]) + 1 > WIDE_LINE_LIMIT) return WIDE_REASON;
-  const awk = command.match(/NR\s*>=\s*(\d+)\s*&&\s*NR\s*<=\s*(\d+)/);
-  if (awk && Number(awk[2]) - Number(awk[1]) + 1 > WIDE_LINE_LIMIT) return WIDE_REASON;
-  for (const segment of command.split(/&&|;|\|\|/)) {
-    const cmd = segment.trim();
-    // head/tail with a large line count
-    const headTail = cmd.match(/\b(?:head|tail)\b(?:\s+-n\s*|\s+-)(\d+)\b/);
-    if (headTail && Number(headTail[1]) > WIDE_LINE_LIMIT) return WIDE_REASON;
-    // bare cat of a file (size unknown, usually whole-file dumps)
-    if (/^cat\s+(?!-)[^|]+$/.test(cmd)) return WIDE_REASON;
+  for (const segment of splitSegments(command)) {
+    if (!segment.trim() || stdoutRedirected(segment)) continue;
+    const stages = segment.split("|").map((s) => s.trim()).filter(Boolean);
+    if (stages.length === 0) continue;
+    // Scan from the end: the last width limiter (head/tail, sed/awk range,
+    // wc, grep -c) decides the output size; a filter (grep pattern) before
+    // any limiter means the upstream width does not reach context.
+    let decided: boolean | null = null;
+    for (let i = stages.length - 1; i >= 0 && decided === null; i--) {
+      const stage = stripPrefix(stages[i] ?? "");
+      const ht = headTailWide(stage);
+      if (ht !== null) { decided = ht; break; }
+      if (/^(?:wc|grep\s+(?:-[a-zA-Z]*c|--count))\b/.test(stage)) { decided = false; break; }
+      if (/^grep\b/.test(stage)) { decided = false; break; }
+      const range = stage.match(/^(?:sed|awk)\b[^|]*?(?:['"]?(\d+)\s*,\s*(\d+|\$)\s*(?:p|!d)\b|(?:NR|FNR)\s*>=?\s*(\d+)\s*&&\s*(?:NR|FNR)\s*<=?\s*(\d+))/);
+      if (range) {
+        const end = range[2] ?? range[4];
+        const start = range[1] ?? range[3];
+        decided = end === "$" || Number(end) - Number(start) + 1 > WIDE_LINE_LIMIT;
+        break;
+      }
+      if (!/^(?:sed|awk|tr|sort|uniq|cat|tac|nl|rev|cut|rtk)\b/.test(stage)) break;
+    }
+    if (decided === null) decided = stageWide(stages[0] ?? "");
+    if (decided) return WIDE_REASON;
   }
   return null;
 }
