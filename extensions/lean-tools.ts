@@ -313,7 +313,7 @@ export function wideOutputReason(command: unknown): string | null {
 // stays under 4,096 bytes including header and markers so context-mode does
 // not cut the capped result again.
 export const BATCH_GUIDANCE = [
-  "独立的只读探索在同一条消息里批量发出，不要一轮一个：read、grep、只读 bash（git status/diff/log、grep、ls、cat、wc 等）互不依赖时同批发完。例：grep 定位 + read 两个文件 + git status，一条消息四个调用。",
+  "独立的只读探索在同一条消息里批量发出，不要一轮一个：read、grep、只读 bash（git status/diff/log、grep、ls、cat、wc 等）互不依赖时同批发完。例：grep 定位 + read 两个文件 + git status，一条消息四个调用。已索引项目（有 codegraph_explore）广域探索先用它，已知精确目标的 grep/read 再同批。",
   "有依赖的调用（要看上一个结果才决定下一个）和写操作（edit/write/改状态的 bash）保持顺序，不要为了凑批而猜参数。",
   "改已有文件的小范围修改用 edit，不要整文件 write 覆盖。",
 ].join("\n");

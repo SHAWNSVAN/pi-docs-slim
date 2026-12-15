@@ -37,6 +37,7 @@ test('batch guidance injected once, guards respected', () => {
   assert.equal(injectBatchGuidance(options), true);
   assert.equal(options.sections.tool_batching, BATCH_GUIDANCE);
   assert.match(BATCH_GUIDANCE, /只读 bash/);
+  assert.match(BATCH_GUIDANCE, /codegraph_explore/);
   assert.match(BATCH_GUIDANCE, /edit/);
   assert.equal(injectBatchGuidance(options), false); // no clobber / no duplicate
   assert.equal(injectBatchGuidance({ sections: {}, forceSystemPrompt: 'x' }), false);
