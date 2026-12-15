@@ -32,6 +32,10 @@ first if installed — both register `/pi`.
   listed explicitly. Written through Pi's structured `skills` section, and
   skipped when it would not shorten the list, on the Codex transport, for
   forced prompts, or when the prompt already carries a skill list.
+- Wide-output guard: bash commands likely to exceed context-mode's fixed
+  4,096-byte tool-result cut (wide `sed`/`awk` ranges, bare `cat`, large
+  `head`/`tail`) are blocked with a pointer to read offset/limit or
+  ctx_execute, instead of costing a stub-and-re-read round trip.
 - Slimmed docs; everything else is upstream's — see the upstream README.
 
 ## License

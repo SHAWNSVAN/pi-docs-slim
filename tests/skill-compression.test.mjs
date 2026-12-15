@@ -126,7 +126,7 @@ test('handler: Godot filtering runs before compression, optional tools trimmed o
     let handler;
     const activeCalls = [];
     leanTools({
-      on: (event, fn) => { assert.equal(event, 'before_agent_start'); handler = fn; },
+      on: (event, fn) => { if (event === 'before_agent_start') handler = fn; },
       getActiveTools: () => ['read', 'bash', 'mcp', 'ctx_stats'],
       setActiveTools: (tools) => activeCalls.push(tools),
     });

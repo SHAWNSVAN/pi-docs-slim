@@ -149,11 +149,48 @@ export function compressSkillList(options: BuildSystemPromptOptions, modelApi?: 
   return true;
 }
 
+// --- Wide-output guard ------------------------------------------------------
+// context-mode replaces any tool result over 4,096 bytes with a stub plus a
+// ctx_search pointer (fixed threshold, no config). A wide sed/cat therefore
+// costs a round trip: the model sees a stub, then re-reads narrower. Block
+// the wide forms up front and teach the narrow ones; ctx_execute is exempt
+// (only what it prints returns, capped at 16,384) and is the escape hatch
+// for genuinely large output. Zero resident cost: a tool_call hook only.
+const WIDE_LINE_LIMIT = 80;
+const WIDE_REASON =
+  "输出大概率超过 4,096 字节，会被 context-mode 切成 stub 白跑一轮。" +
+  "改用 read 带 offset/limit 分段读（先 grep -n 定位），或 ctx_execute 只打印需要的结论。";
+
+export function wideOutputReason(command: unknown): string | null {
+  if (typeof command !== "string") return null;
+  // Redirected or piped into a reducer: output does not land in context whole.
+  if (/>/.test(command.replace(/>=|<=/g, "")) || /\|\s*(head|wc|grep\s+-c|tail)\b/.test(command)) return null;
+  // Range forms first, on the whole command (awk ranges contain &&).
+  const sed = command.match(/\bsed\b[^'"]*['"](\d+)\s*,\s*(\d+)\s*p['"]/);
+  if (sed && Number(sed[2]) - Number(sed[1]) + 1 > WIDE_LINE_LIMIT) return WIDE_REASON;
+  const awk = command.match(/NR\s*>=\s*(\d+)\s*&&\s*NR\s*<=\s*(\d+)/);
+  if (awk && Number(awk[2]) - Number(awk[1]) + 1 > WIDE_LINE_LIMIT) return WIDE_REASON;
+  for (const segment of command.split(/&&|;|\|\|/)) {
+    const cmd = segment.trim();
+    // head/tail with a large line count
+    const headTail = cmd.match(/\b(?:head|tail)\b(?:\s+-n\s*|\s+-)(\d+)\b/);
+    if (headTail && Number(headTail[1]) > WIDE_LINE_LIMIT) return WIDE_REASON;
+    // bare cat of a file (size unknown, usually whole-file dumps)
+    if (/^cat\s+(?!-)[^|]+$/.test(cmd)) return WIDE_REASON;
+  }
+  return null;
+}
+
 export default function leanTools(pi: ExtensionAPI) {
   const explicitTools = process.argv.some(
     (arg) => arg === "--tools" || arg.startsWith("--tools="),
   );
   let initialized = false;
+  pi.on("tool_call", (event) => {
+    if (event.toolName !== "bash") return;
+    const reason = wideOutputReason(event.input?.command);
+    if (reason) return { block: true, reason };
+  });
   pi.on("before_agent_start", (event, ctx) => {
     const options = event.systemPromptOptions;
     if (isGodotProject(ctx.cwd)) {
