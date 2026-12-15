@@ -14,9 +14,16 @@ const root = process.env.PI_CODING_AGENT_DIR || join(execFileSync(
   process.platform === 'win32' ? 'npm.cmd' : 'npm', ['root', '-g'],
   { encoding: 'utf8', shell: process.platform === 'win32', env: npmEnv },
 ).trim(), '@earendil-works/pi-coding-agent');
+// Prerequisites: a global Pi install and pi-context-view. Without them the
+// suite skips instead of failing — unit tests still cover the logic.
+function skipSuite(reason) {
+  test('integration prerequisites', { skip: reason }, () => {});
+  process.exit(0);
+}
+if (!existsSync(join(root, 'package.json'))) skipSuite(`Pi not found at ${root}`);
 const req = createRequire(join(root, 'package.json'));
 const [major, minor] = req('./package.json').version.split('.').map(Number);
-assert.ok(major > 0 || minor >= 87, 'This integration suite needs Pi 0.87.1 or newer');
+if (!(major > 0 || minor >= 87)) skipSuite('This integration suite needs Pi 0.87.1 or newer');
 const { createJiti } = req('jiti');
 // Pi's own packages sit under pi-coding-agent/node_modules (npm -g) or beside it (hoisted installs such as Pi's releases).
 const dep = (name) => [join(root, 'node_modules', name), join(root, '../..', name)].find((dir) => existsSync(join(dir, 'package.json')));
@@ -31,10 +38,11 @@ const core = await import(pathToFileURL(join(root, 'dist/index.js')));
 const ai = await import(pathToFileURL(piAi));
 const slim = await jiti.import(process.env.PI_SLIM_ENTRY || resolve(here, '../extensions/remove-pi-docs.ts'), { default: true });
 const viewDir = process.env.PI_CONTEXT_VIEW_DIR || join(homedir(), '.pi/agent/npm/node_modules/pi-context-view');
+if (!existsSync(join(viewDir, 'package.json'))) skipSuite(`pi-context-view not found at ${viewDir}`);
 const viewVersion = createRequire(join(viewDir, 'package.json'))('./package.json').version;
 // 0.8.x patch releases keep the 0.8.0 capture API this suite drives.
 const isView08 = /^0\.8\.\d+$/.test(viewVersion);
-assert.ok(viewVersion === '0.6.0' || isView08, `This suite targets pi-context-view 0.6.0 or 0.8.x, found ${viewVersion}`);
+if (!(viewVersion === '0.6.0' || isView08)) skipSuite(`This suite targets pi-context-view 0.6.0 or 0.8.x, found ${viewVersion}`);
 const view = viewVersion === '0.6.0' ? await contextView06() : await contextView08();
 const { replaySystemMessages, systemMessageText } = view;
 
