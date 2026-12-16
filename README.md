@@ -19,9 +19,10 @@ first if installed — both register `/pi`.
 ## Personal changes vs kunkun9527/pi-docs-slim
 
 - Merged the standalone lean-tools extension (`extensions/lean-tools.ts`):
-  optional/admin tools (`mcp`, context-mode `ctx_batch/index/stats/doctor/
-  upgrade/purge`) are removed from the active tool list at session start, so
-  their schemas are not per-request cost. An explicit `--tools` flag wins.
+  optional/admin tools (`mcp`, context-mode `ctx_*` except `ctx_execute`/
+  `ctx_search`) are removed from the active tool list at session start, so
+  their schemas are not per-request cost. The model loads them back on
+  demand via the `load_tools` loader (deferred loading, additive). An explicit `--tools` flag wins.
 - In Godot projects (detected by `project.godot`, no hardcoded paths),
   web-only skills (`modern-web-guidance`, `chrome-extensions`) are filtered
   out of the system prompt.

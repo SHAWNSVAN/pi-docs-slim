@@ -6,9 +6,18 @@ import { basename, dirname, join } from "node:path";
 // optional/admin tools stay out of the active tool list (their schemas are
 // per-request cost), web-only skills stay out of Godot projects, and the
 // skill list itself is rendered compactly instead of Pi's verbose XML.
+// Deferred, not deleted: trimmed from the active list at session start, the
+// model loads them back on demand via the load_tools loader below (Pi's
+// dynamic tool loading: additive setActiveTools during loader execution).
 const optionalTools = new Set([
   "mcp",
-  "ctx_batch", "ctx_index", "ctx_stats", "ctx_doctor", "ctx_upgrade", "ctx_purge",
+  // Low-frequency / bash-covered: web_access facade (~153 tok resident,
+  // rarely used) and builtin grep/find/ls (exploration runs through bash;
+  // measured grep tool 22 calls / 30d vs 759 bash grep / 14d).
+  "web_access", "grep", "find", "ls",
+  "ctx_batch", "ctx_batch_execute", "ctx_execute_file", "ctx_fetch_and_index",
+  "ctx_index", "ctx_resume", "ctx_stats", "ctx_doctor", "ctx_upgrade",
+  "ctx_purge", "ctx_insight",
 ]);
 
 const godotIrrelevantSkills = new Set(["modern-web-guidance", "chrome-extensions"]);
@@ -313,7 +322,7 @@ export function wideOutputReason(command: unknown): string | null {
 // stays under 4,096 bytes including header and markers so context-mode does
 // not cut the capped result again.
 export const BATCH_GUIDANCE = [
-  "独立的只读探索在同一条消息里批量发出，不要一轮一个：read、grep、只读 bash（git status/diff/log、grep、ls、cat、wc 等）互不依赖时同批发完。例：grep 定位 + read 两个文件 + git status，一条消息四个调用。已索引项目（有 codegraph_explore）广域探索先用它，已知精确目标的 grep/read 再同批。",
+  "独立的只读探索在同一条消息里批量发出，不要一轮一个：read、只读 bash（grep、git status/diff/log、ls、cat、wc 等）互不依赖时同批发完。例：bash grep 定位 + read 两个文件 + git status，一条消息四个调用。已索引项目（有 codegraph_explore）广域探索先用它，已知精确目标的 bash grep/read 再同批。",
   "有依赖的调用（要看上一个结果才决定下一个）和写操作（edit/write/改状态的 bash）保持顺序，不要为了凑批而猜参数。",
   "改已有文件的小范围修改用 edit，不要整文件 write 覆盖。",
 ].join("\n");
@@ -451,6 +460,46 @@ export default function leanTools(pi: ExtensionAPI) {
     (arg) => arg === "--tools" || arg.startsWith("--tools="),
   );
   let initialized = false;
+  // Deferred-tool loader: one small resident schema instead of the whole
+  // optional set. Loading is additive and one-way for the session (Pi
+  // records added tools on this result; native defer_loading where the
+  // provider supports it, plain active-list otherwise).
+  pi.registerTool?.({
+    name: "load_tools",
+    label: "load_tools",
+    description:
+      "Load deferred optional tools by name or keyword: mcp, web_access, " +
+      "grep, find, ls, ctx_batch, " +
+      "ctx_batch_execute, ctx_execute_file, ctx_fetch_and_index, ctx_index, " +
+      "ctx_resume, ctx_stats, ctx_doctor, ctx_upgrade, ctx_purge, ctx_insight. " +
+      "Call only when one of these is actually needed; loaded tools stay " +
+      "available for the rest of the session.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Tool name or keyword, e.g. ctx_stats" },
+      },
+      required: ["query"],
+    },
+    async execute(_toolCallId, params) {
+      const query = String(params?.query ?? "").trim().toLowerCase();
+      const active = pi.getActiveTools();
+      const available = (pi.getAllTools?.() ?? []).map((tool) =>
+        typeof tool === "string" ? tool : tool.name,
+      );
+      // Empty query must match nothing: "".includes-style substring matching
+      // would otherwise load the whole deferred set in one call.
+      const matches = query === "" ? [] : [...optionalTools].filter(
+        (name) => available.includes(name) && name.toLowerCase().includes(query),
+      );
+      const added = matches.filter((name) => !active.includes(name));
+      if (added.length > 0) pi.setActiveTools([...active, ...added]);
+      const text = matches.length === 0
+        ? `No deferred tool matches "${query}".`
+        : `Loaded: ${matches.join(", ")}. Call them directly now.`;
+      return { content: [{ type: "text", text }], details: { loaded: matches } };
+    },
+  });
   pi.on("tool_call", (event) => {
     if (event.toolName !== "bash") return;
     const reason = wideOutputReason(event.input?.command);

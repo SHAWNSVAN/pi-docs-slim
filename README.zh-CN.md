@@ -18,9 +18,10 @@ pi install git:github.com/SHAWNSVAN/pi-docs-slim
 ## 相对 kunkun9527/pi-docs-slim 的个人修改
 
 - 融入独立的 lean-tools 扩展（`extensions/lean-tools.ts`）：可选/管理类工具
-  （`mcp`、context-mode 的 `ctx_batch/index/stats/doctor/upgrade/purge`）
-  在会话开始时移出 active 工具列表，schema 不再是每请求成本。显式
-  `--tools` 参数优先。
+  （`mcp`、context-mode 除 `ctx_execute`/`ctx_search` 外的 `ctx_*`）
+  在会话开始时移出 active 工具列表，schema 不再是每请求成本。
+  模型需要时经 `load_tools` 延迟加载调回（additive，加载后本会话常驻）。
+  显式 `--tools` 参数优先。
 - Godot 项目（按 `project.godot` 检测，无硬编码路径）里滤掉 web 专属
   skill（`modern-web-guidance`、`chrome-extensions`）。
 - skill 列表改为紧凑渲染（格式借鉴

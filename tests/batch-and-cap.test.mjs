@@ -27,7 +27,7 @@ async function loadEntry() {
   }
 }
 
-const { BATCH_GUIDANCE, injectBatchGuidance, capWideResult } = await loadEntry();
+const { BATCH_GUIDANCE, injectBatchGuidance, capWideResult, default: leanTools } = await loadEntry();
 const bytes = (s) => new TextEncoder().encode(s).length;
 const lines = (n, prefix = 'line') =>
   Array.from({ length: n }, (_, i) => `${prefix} ${i + 1} ${'x'.repeat(40)}`).join('\n');
@@ -133,4 +133,29 @@ test('error single huge line keeps its end under cap', () => {
   const out = capWideResult('ctx_execute', text, 1, true);
   assert.ok(out !== null && bytes(out) <= 3800, `capped to ${bytes(out ?? '')} bytes`);
   assert.match(out, /FINAL-DIAGNOSTIC/);
+});
+
+test('load_tools defers optional tools until the model loads them', async () => {
+  let loader;
+  let active = ['read', 'bash', 'ctx_execute', 'ctx_search'];
+  leanTools({
+    on: () => {},
+    registerTool: (tool) => { if (tool.name === 'load_tools') loader = tool; },
+    getActiveTools: () => active,
+    setActiveTools: (tools) => { active = tools; },
+    getAllTools: () => ['read', 'bash', 'ctx_execute', 'ctx_search', 'ctx_stats', 'ctx_resume', 'ctx_batch_execute', 'mcp', 'web_access', 'grep']
+      .map((name) => ({ name })),
+  });
+  assert.ok(loader, 'loader registered');
+  const empty = await loader.execute('id', { query: '' });
+  assert.match(empty.content[0].text, /No deferred tool matches/);
+  assert.ok(!active.includes('ctx_stats'), 'empty query loads nothing');
+  const res = await loader.execute('id', { query: 'ctx_stats' });
+  assert.match(res.content[0].text, /Loaded: ctx_stats/);
+  assert.ok(active.includes('ctx_stats'));
+  assert.ok(!active.includes('ctx_resume'), 'unmatched stay deferred');
+  assert.ok(!active.includes('web_access'), 'web_access deferred until loaded');
+  const again = await loader.execute('id', { query: 'ctx' });
+  assert.match(again.content[0].text, /ctx_resume/);
+  assert.ok(active.includes('ctx_batch_execute'));
 });
