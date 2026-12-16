@@ -340,6 +340,12 @@ function sliceBytes(s: string, maxBytes: number): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, maxBytes));
 }
 
+function sliceBytesTail(s: string, maxBytes: number): string {
+  const bytes = encoder.encode(s);
+  if (bytes.length <= maxBytes) return s;
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(bytes.length - maxBytes));
+}
+
 /**
  * Cap a wide read/ctx_execute result to head+tail with `123|` line numbers.
  * Returns null when the result should pass through untouched. Retained lines
@@ -351,6 +357,7 @@ export function capWideResult(
   toolName: string,
   text: string,
   startLine = 1,
+  isError = false,
 ): string | null {
   if (toolName !== "read" && toolName !== "ctx_execute") return null;
   const totalBytes = byteLen(text);
@@ -358,9 +365,28 @@ export function capWideResult(
   const lines = text.replace(/\n$/, "").split("\n");
   const numbered = lines.map((line, i) => `${startLine + i}|${line}`);
   // Reserve room for header + elision marker; read favors head, ctx_execute
-  // favors tail (conclusions and errors land at the end).
+  // favors tail (conclusions and errors land at the end). A failed result's
+  // answer is at its end whatever the tool — diagnostic, stack, exit status —
+  // so errors flip to tail-heavy for both tools (tail = 75% of body, well
+  // over a third of the whole cap) instead of passing through uncapped.
   const bodyBudget = RESULT_CAP_BYTES - 360;
-  const headBudget = Math.floor(bodyBudget * (toolName === "read" ? 0.62 : 0.38));
+  const headRatio = isError ? 0.25 : toolName === "read" ? 0.62 : 0.38;
+  const headBudget = Math.floor(bodyBudget * headRatio);
+  if (isError && lines.length === 1) {
+    // One huge line: head selection would swallow it whole and leave no
+    // tail. Keep the line's head and, tail-heavy, its end.
+    const hint = toolName === "read"
+      ? `续读中间部分：read offset=${startLine} limit=80。`
+      : "需要完整输出时缩小打印范围重跑。";
+    const header =
+      `[lean-tools: ${toolName} 失败结果 ${totalBytes} 字节 / 1 行，` +
+      `已截断为头尾两段（尾部加权）（行号|原文，edit 时勿带行号前缀）。${hint}]`;
+    const headPart = sliceBytes(numbered[0] ?? "", headBudget);
+    const tailPart = sliceBytesTail(text.replace(/\n$/, ""), bodyBudget - headBudget);
+    let out = `${header}\n${headPart}…\n…${tailPart}`;
+    if (byteLen(out) > RESULT_CAP_BYTES) out = sliceBytes(out, RESULT_CAP_BYTES);
+    return out;
+  }
   const tailBudget = bodyBudget - headBudget;
   let headCount = 0;
   let used = 0;
@@ -386,7 +412,10 @@ export function capWideResult(
     head[0] = sliceBytes(head[0] ?? "", headBudget) + "…";
   }
   if (tail.length === 1 && byteLen(tail[0] ?? "") > tailBudget) {
-    tail[0] = "…" + sliceBytes(tail[0] ?? "", tailBudget);
+    // Error diagnostics sit at the very end of the line too; keep its tail.
+    tail[0] = "…" + (isError
+      ? sliceBytesTail(tail[0] ?? "", tailBudget)
+      : sliceBytes(tail[0] ?? "", tailBudget));
   }
   const omitted = lines.length - headCount - tailCount;
   const headEnd = startLine + headCount - 1;
@@ -395,13 +424,20 @@ export function capWideResult(
     ? `续读中间部分：read offset=${headEnd + 1} limit=80。`
     : "需要完整输出时缩小打印范围重跑。";
   const header =
-    `[lean-tools: ${toolName} 结果 ${totalBytes} 字节 / ${lines.length} 行，` +
-    `已截断为头尾两段（行号|原文，edit 时勿带行号前缀）。${hint}]`;
+    `[lean-tools: ${toolName} ${isError ? "失败" : ""}结果 ${totalBytes} 字节 / ${lines.length} 行，` +
+    `已截断为头尾两段${isError ? "（尾部加权）" : ""}（行号|原文，edit 时勿带行号前缀）。${hint}]`;
   const marker = omitted > 0
     ? `[…省略 ${omitted} 行（${headEnd + 1}–${tailStart - 1}）…]`
     : "";
   let out = [header, ...head, ...(marker ? [marker] : []), ...tail].join("\n");
-  // Header length varies with the numbers; trim tail lines until under cap.
+  // Header length varies with the numbers; trim lines until under cap.
+  // Errors trim head first so the diagnostic tail survives; successes trim
+  // tail first as before.
+  while (byteLen(out) > RESULT_CAP_BYTES && (isError ? head.length > 1 : tail.length > 1)) {
+    if (isError) head.pop();
+    else tail.shift();
+    out = [header, ...head, ...(marker ? [marker] : []), ...tail].join("\n");
+  }
   while (byteLen(out) > RESULT_CAP_BYTES && tail.length > 1) {
     tail.shift();
     out = [header, ...head, ...(marker ? [marker] : []), ...tail].join("\n");
@@ -421,7 +457,6 @@ export default function leanTools(pi: ExtensionAPI) {
     if (reason) return { block: true, reason };
   });
   pi.on("tool_result", (event) => {
-    if (event.isError) return;
     if (event.toolName !== "read" && event.toolName !== "ctx_execute") return;
     if (!Array.isArray(event.content) || event.content.length !== 1) return;
     const block = event.content[0] as { type?: string; text?: string };
@@ -430,7 +465,7 @@ export default function leanTools(pi: ExtensionAPI) {
     const startLine = event.toolName === "read" && typeof offset === "number" && offset > 0
       ? Math.floor(offset)
       : 1;
-    const capped = capWideResult(event.toolName, block.text, startLine);
+    const capped = capWideResult(event.toolName, block.text, startLine, event.isError === true);
     if (capped !== null) return { content: [{ type: "text", text: capped }] };
   });
   pi.on("before_agent_start", (event, ctx) => {

@@ -45,7 +45,9 @@ first if installed — both register `/pi`.
 - Wide read/ctx_execute result cap: results over context-mode's 4,096-byte
   cut are first capped in a tool_result handler to head+tail within 3,800
   bytes, with `line|text` numbers and a continuation hint, instead of a stub
-  plus re-read round trip. Error and multi-block/image results pass through.
+  plus re-read round trip. Failed results are capped tail-heavy (head/tail
+  25/75, diagnostics live at the end) instead of passing through;
+  multi-block/image results still pass through.
 - Slimmed docs; everything else is upstream's — see the upstream README.
 
 ## License

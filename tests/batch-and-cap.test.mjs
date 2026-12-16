@@ -79,3 +79,58 @@ test('single huge line and CJK text stay under byte cap', () => {
   const cjk = capWideResult('read', Array.from({ length: 200 }, (_, i) => `第${i + 1}行中文内容测试`).join('\n'));
   assert.ok(cjk !== null && bytes(cjk) <= 3800, `cjk capped to ${bytes(cjk ?? '')} bytes`);
 });
+
+const numberedLines = (out) =>
+  out.split('\n').filter((l) => /^\d+\|/.test(l)).map((l) => parseInt(l, 10));
+
+test('success geometry unchanged (pinned baseline)', () => {
+  // Baseline at 07e21e2 for lines(300): read head 41 / tail 24,
+  // ctx_execute head 25 / tail 39.
+  const read = numberedLines(capWideResult('read', lines(300)));
+  assert.equal(read.filter((n) => n < 150).length, 41);
+  assert.equal(read.filter((n) => n >= 150).length, 24);
+  const ctx = numberedLines(capWideResult('ctx_execute', lines(300)));
+  assert.equal(ctx.filter((n) => n < 150).length, 25);
+  assert.equal(ctx.filter((n) => n >= 150).length, 39);
+});
+
+test('error results capped tail-heavy, diagnostics survive', () => {
+  for (const tool of ['read', 'ctx_execute']) {
+    const text = lines(299) + '\nError: boom at expedition_bench.gd:1234 exit=1';
+    const out = capWideResult(tool, text, 1, true);
+    assert.ok(out !== null, `${tool} error should be capped, not passed through`);
+    assert.ok(bytes(out) <= 3800, `${tool} error capped to ${bytes(out)} bytes`);
+    assert.match(out, /失败结果/);
+    assert.match(out, /尾部加权/);
+    assert.match(out, /Error: boom at expedition_bench\.gd:1234 exit=1/);
+    const nums = numberedLines(out);
+    const head = nums.filter((n) => n < 150).length;
+    const tail = nums.filter((n) => n >= 150).length;
+    assert.ok(tail > head * 2, `${tool} error tail ${tail} should dominate head ${head}`);
+    // Tail share of retained body bytes is at least a third of the whole cap.
+    const tailBytes = out.split('\n')
+      .filter((l) => /^\d+\|/.test(l) && parseInt(l, 10) >= 150)
+      .reduce((sum, l) => sum + bytes(l) + 1, 0);
+    assert.ok(tailBytes >= 3800 / 3, `${tool} error tail bytes ${tailBytes} < cap/3`);
+  }
+});
+
+test('error geometry beats success tail share for read', () => {
+  const ok = numberedLines(capWideResult('read', lines(300)));
+  const err = numberedLines(capWideResult('read', lines(300), 1, true));
+  assert.ok(err.filter((n) => n >= 150).length > ok.filter((n) => n >= 150).length);
+  assert.ok(err.filter((n) => n < 150).length < ok.filter((n) => n < 150).length);
+});
+
+test('small errors and other tools still pass through', () => {
+  assert.equal(capWideResult('read', lines(10), 1, true), null);
+  assert.equal(capWideResult('ctx_execute', 'Error: short', 1, true), null);
+  assert.equal(capWideResult('bash', lines(500), 1, true), null);
+});
+
+test('error single huge line keeps its end under cap', () => {
+  const text = 'x'.repeat(20000) + ' FINAL-DIAGNOSTIC';
+  const out = capWideResult('ctx_execute', text, 1, true);
+  assert.ok(out !== null && bytes(out) <= 3800, `capped to ${bytes(out ?? '')} bytes`);
+  assert.match(out, /FINAL-DIAGNOSTIC/);
+});
