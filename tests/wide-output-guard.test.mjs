@@ -107,3 +107,29 @@ test('rtk-rewritten reads are judged like cat/head', () => {
   allowed('rtk git status');
   allowed('rtk grep battle_attack ui/main.gd');
 });
+
+test("small-file cat in compound command is exempt, large still blocked", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "wide-guard-"));
+  writeFileSync(join(dir, "governance.json"), '{"a":1}\n');
+  writeFileSync(join(dir, "big.txt"), "x".repeat(9000));
+  assert.equal(wideOutputReason(`cd ${dir} && git status --short && cat governance.json 2>/dev/null || true`, dir), null);
+  assert.notEqual(wideOutputReason(`cat ${join(dir, "big.txt")}`, dir), null);
+  assert.match(wideOutputReason(`cat ${join(dir, "big.txt")}`, dir), /被拦的片段/);
+});
+
+test("sed/grep/head on small files exempt, on large still blocked", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "wide-guard2-"));
+  writeFileSync(join(dir, "small.json"), '{"a":1}\n'.repeat(20));
+  writeFileSync(join(dir, "big.txt"), "x\n".repeat(6000));
+  assert.equal(wideOutputReason(`sed -n '1,200p' small.json`, dir), null);
+  assert.equal(wideOutputReason(`grep -n a small.json`, dir), null);
+  assert.equal(wideOutputReason(`head -500 small.json`, dir), null);
+  assert.notEqual(wideOutputReason(`sed -n '1,200p' big.txt`, dir), null);
+  assert.notEqual(wideOutputReason(`head -500 big.txt`, dir), null);
+});

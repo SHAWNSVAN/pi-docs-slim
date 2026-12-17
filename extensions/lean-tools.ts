@@ -1,6 +1,7 @@
 import type { BuildSystemPromptOptions, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 // Resident-surface trimming, merged from the standalone lean-tools extension:
 // optional/admin tools stay out of the active tool list (their schemas are
@@ -278,9 +279,39 @@ function stageWide(stage: string): boolean {
   return false;
 }
 
-export function wideOutputReason(command: unknown): string | null {
+// A cat of a provably small file cannot trip the stub: stat the targets
+// (honoring cd segments and ~) and exempt totals under the cap. This is
+// the common false wall: compound status commands ending in
+// `cat ~/.config/.../governance.json` got the whole command blocked.
+const SMALL_CAT_BYTES = 3500;
+function catTargetsSmall(stage: string, cwd: string): boolean {
+  const cmd = stripPrefix(stage);
+  const m = cmd.match(/^(?:cat|nl|tac|bat|sed|awk|grep|head|tail|rtk\s+read)\b(.*)$/);
+  if (!m) return false;
+  const args = (m[1] ?? "").replace(/<<-?\s*\S+/g, "").split(/\s+/).filter(Boolean)
+    .filter((a) => a !== "--" && !a.startsWith("-") && !/^\d*[<>]/.test(a) && !a.includes(">"));
+  if (args.length === 0) return false;
+  let total = 0;
+  let files = 0;
+  for (const a of args) {
+    const p = a.replace(/^['"]|['"]$/g, "").replace(/^~(?=\/|$)/, homedir());
+    if (/[$*?`\[\]()]/.test(p)) continue; // script/pattern/glob: not a stat-able file
+    try {
+      const st = statSync(isAbsolute(p) ? p : resolve(cwd, p));
+      if (!st.isFile()) continue;
+      total += st.size; files++;
+    } catch { continue; } // pattern or missing path: output bounded by real files only
+    if (total >= SMALL_CAT_BYTES) return false;
+  }
+  return files > 0;
+}
+
+export function wideOutputReason(command: unknown, cwd: string = process.cwd()): string | null {
   if (typeof command !== "string") return null;
+  let dir = cwd;
   for (const segment of splitSegments(command)) {
+    const cd = stripPrefix(segment).match(/^cd\s+(\S+)\s*$/);
+    if (cd) { dir = resolve(dir, (cd[1] ?? "").replace(/^['"]|['"]$/g, "").replace(/^~(?=\/|$)/, homedir())); continue; }
     if (!segment.trim() || stdoutRedirected(segment)) continue;
     const stages = segment.split("|").map((s) => s.trim()).filter(Boolean);
     if (stages.length === 0) continue;
@@ -304,7 +335,8 @@ export function wideOutputReason(command: unknown): string | null {
       if (!/^(?:sed|awk|tr|sort|uniq|cat|tac|nl|rev|cut|rtk)\b/.test(stage)) break;
     }
     if (decided === null) decided = stageWide(stages[0] ?? "");
-    if (decided) return WIDE_REASON;
+    if (decided && catTargetsSmall(stages[0] ?? "", dir)) decided = false;
+    if (decided) return `被拦的片段：${segment.trim().slice(0, 120)}。${WIDE_REASON}`;
   }
   return null;
 }
@@ -500,9 +532,9 @@ export default function leanTools(pi: ExtensionAPI) {
       return { content: [{ type: "text", text }], details: { loaded: matches } };
     },
   });
-  pi.on("tool_call", (event) => {
+  pi.on("tool_call", (event, ctx) => {
     if (event.toolName !== "bash") return;
-    const reason = wideOutputReason(event.input?.command);
+    const reason = wideOutputReason(event.input?.command, ctx?.cwd);
     if (reason) return { block: true, reason };
   });
   pi.on("tool_result", (event) => {
